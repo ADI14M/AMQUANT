@@ -28,9 +28,10 @@ import Footer from '../components/Footer'
 export default function LandingPage() {
   const navigate = useNavigate()
   const { user, openAuthModal } = useAuth()
-  const { lock } = useAccess()
+  const { isUnlocked, lock } = useAccess()
   const [adminOpen, setAdminOpen] = useState(false)
   const isOwner = user?.email?.toLowerCase() === 'adi@amquant.in'
+  const indiaTarget = isUnlocked ? '/india' : '/india/access'
 
   return (
     <div className="landing-root min-h-screen bg-[#06090e] text-[#e2e8f0] font-sans antialiased selection:bg-[#10b981]/20 selection:text-[#10b981]">
@@ -60,7 +61,7 @@ export default function LandingPage() {
               <span className="hidden md:inline">Global Platform</span>
             </Link>
             <Link
-              to="/india"
+              to={indiaTarget}
               className="text-xs font-semibold text-[#94a3b8] hover:text-[#f8fafc] px-3 py-1.5 rounded-md hover:bg-[#111822] transition-colors flex items-center gap-1.5"
             >
               <Compass size={13} className="text-[#f97316]" />
@@ -268,7 +269,7 @@ export default function LandingPage() {
 
             <div>
               <button
-                onClick={() => navigate('/india')}
+                onClick={() => navigate(indiaTarget)}
                 className="w-full py-3.5 px-6 rounded-xl bg-gradient-to-r from-[#ea580c] to-[#c2410c] hover:from-[#f97316] hover:to-[#ea580c] text-white text-sm font-semibold tracking-wide shadow-lg shadow-[#ea580c]/20 flex items-center justify-center gap-2 group-hover:gap-3 transition-all cursor-pointer"
               >
                 <span>Explore Indian Markets</span>

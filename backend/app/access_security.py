@@ -53,9 +53,15 @@ else:
 SESSION_ISSUER = "amquant-platform"
 SESSION_AUDIENCE = "amquant-access"
 
-# Shared access password configuration (fail closed if not configured)
-ENV_PASSWORD_HASH = os.getenv("AMQUANT_SHARED_ACCESS_PASSWORD_HASH", "").strip()
-ENV_PLAINTEXT_PASSWORD = os.getenv("AMQUANT_SHARED_ACCESS_PASSWORD", "").strip()
+# Shared access password configuration for AMQUANT INDIA (fail closed if not configured)
+ENV_PASSWORD_HASH = (
+    os.getenv("AMQUANT_INDIA_ACCESS_PASSWORD_HASH", "").strip()
+    or os.getenv("AMQUANT_SHARED_ACCESS_PASSWORD_HASH", "").strip()
+)
+ENV_PLAINTEXT_PASSWORD = (
+    os.getenv("AMQUANT_INDIA_ACCESS_PASSWORD", "").strip()
+    or os.getenv("AMQUANT_SHARED_ACCESS_PASSWORD", "").strip()
+)
 
 # Session lifetime (7 days)
 SESSION_DURATION_SECONDS = 7 * 24 * 3600

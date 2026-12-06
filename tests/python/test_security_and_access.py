@@ -53,20 +53,62 @@ def test_public_health_and_root_endpoints_accessible_without_token():
     assert res_root.json()["service"] == "amquant-api"
 
 
-def test_protected_endpoints_reject_unauthenticated_requests():
-    """All calculation and market data routes must return 401 when accessed without token."""
-    # Global options calculation
-    res1 = client.post("/api/options/black-scholes", json={"spot": 100, "strike": 100, "maturity": 1, "rate": 0.05, "volatility": 0.2, "kind": "call"})
-    assert res1.status_code == 401
-    assert "Private platform access required" in res1.json()["detail"]
+def test_global_endpoints_public_and_india_endpoints_protected():
+    """Global Markets endpoints remain publicly accessible; Indian Markets endpoints strictly require 401 without India token."""
+    # 1. Global calculation routes succeed WITHOUT password token
+    res_bs = client.post(
+        "/api/options/black-scholes",
+        json={"spot": 100, "strike": 100, "maturity": 1, "rate": 0.05, "volatility": 0.2, "kind": "call"},
+    )
+    assert res_bs.status_code == 200
 
-    # Indian market overview
-    res2 = client.get("/api/india/market-overview")
-    assert res2.status_code == 401
+    res_found = client.post(
+        "/api/foundations/analyze",
+        json={"spot": 100, "strike": 100, "premium": 10, "maturity": 1, "rate": 0.05, "volatility": 0.2, "steps": 10, "kind": "call", "position": "long", "exercise": "european"},
+    )
+    assert res_found.status_code == 200
 
-    # Foundations calculation
-    res3 = client.post("/api/foundations/analyze", json={"spot": 100, "strike": 100, "premium": 10, "maturity": 1, "rate": 0.05, "volatility": 0.2, "steps": 10, "kind": "call", "position": "long", "exercise": "european"})
-    assert res3.status_code == 401
+    res_bayes = client.post("/api/bayesian/update", json={"alpha": 2, "beta": 2, "observations": [1, 0, 1]})
+    assert res_bayes.status_code == 200
+
+    # 2. All Indian Markets API endpoints must reject unauthenticated requests with 401
+    for path in (
+        "/api/india/market-overview",
+        "/api/india/instruments",
+        "/api/india/data-coverage",
+        "/api/india/derivatives/contracts",
+        "/api/india/providers",
+    ):
+        res_india = client.get(path)
+        assert res_india.status_code == 401
+        assert "Private platform access required" in res_india.json()["detail"]
+
+    res_india_bt = client.post("/api/india/backtest", json={"symbol": "RELIANCE", "period": "1y"})
+    assert res_india_bt.status_code == 401
+
+
+def test_supabase_user_jwt_cannot_bypass_india_password_gate():
+    """A Global Markets Supabase user JWT must NOT grant access to protected /api/india/* routes without the India password."""
+    from backend.app.auth import verifier
+    secret = SUPABASE_JWT_SECRET or "test-jwt-secret-at-least-32-chars-long"
+    test_issuer = verifier.expected_issuer or "https://atvoawdnyhgrafnwssbd.supabase.co/auth/v1"
+    verifier.expected_issuer = test_issuer
+    verifier.jwt_secret = secret
+
+    global_user_jwt = jwt.encode(
+        {
+            "sub": str(uuid.uuid4()),
+            "email": "globaluser@example.com",
+            "aud": "authenticated",
+            "iss": test_issuer,
+            "exp": int(time.time()) + 3600,
+            "iat": int(time.time()),
+        },
+        secret,
+        algorithm="HS256",
+    )
+    res = client.get("/api/india/market-overview", headers={"Authorization": f"Bearer {global_user_jwt}"})
+    assert res.status_code == 401
 
 
 def test_invalid_and_expired_tokens_are_rejected():
@@ -110,11 +152,15 @@ def test_password_verification_and_session_issuance():
     assert res_status.status_code == 200
     assert res_status.json()["authenticated"] is True
 
-    # Use issued token to access protected calculation
+    # Use issued token to access protected Indian Markets endpoint
+    res_india = client.get("/api/india/instruments", headers={"X-Amquant-Access-Token": token})
+    assert res_india.status_code == 200
+    assert isinstance(res_india.json(), list)
+
+    # Global calculation remains accessible
     res_calc = client.post(
         "/api/options/black-scholes",
         json={"spot": 100, "strike": 100, "maturity": 1, "rate": 0.05, "volatility": 0.2, "kind": "call"},
-        headers={"X-Amquant-Access-Token": token},
     )
     assert res_calc.status_code == 200
     assert res_calc.json()["price"] > 0
@@ -152,13 +198,16 @@ def test_session_revocation():
     res_status = client.get("/api/auth/access/status", headers={"X-Amquant-Access-Token": token})
     assert res_status.json()["authenticated"] is False
 
-    # Protected endpoint rejects revoked token
+    # Protected Indian endpoint rejects revoked token
+    res_india = client.get("/api/india/market-overview", headers={"X-Amquant-Access-Token": token})
+    assert res_india.status_code == 401
+
+    # Global Markets endpoint continues working even after India session is revoked
     res_calc = client.post(
         "/api/options/black-scholes",
         json={"spot": 100, "strike": 100, "maturity": 1, "rate": 0.05, "volatility": 0.2, "kind": "call"},
-        headers={"X-Amquant-Access-Token": token},
     )
-    assert res_calc.status_code == 401
+    assert res_calc.status_code == 200
 
 
 def test_owner_only_administration():

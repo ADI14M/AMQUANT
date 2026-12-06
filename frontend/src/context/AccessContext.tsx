@@ -1,11 +1,13 @@
-import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
-import { checkAccessStatus, revokeAccessSession, verifyAccessPassword } from '../lib/api'
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
+import { checkAccessStatus, revokeAccessSession, setAccessSessionToken, verifyAccessPassword } from '../lib/api'
 
 interface AccessContextType {
   isUnlocked: boolean
+  hasChecked: boolean
   loading: boolean
   error: string | null
   rateLimitedSeconds: number | null
+  ensureAccessChecked: () => Promise<boolean>
   unlock: (password: string) => Promise<boolean>
   lock: () => Promise<void>
   clearError: () => void
@@ -15,38 +17,88 @@ const AccessContext = createContext<AccessContextType | undefined>(undefined)
 
 const IS_TEST = import.meta.env.MODE === 'test'
 
-export function AccessProvider({ children }: { children: ReactNode }) {
-  const [isUnlocked, setIsUnlocked] = useState<boolean>(IS_TEST)
-  const [loading, setLoading] = useState<boolean>(!IS_TEST)
+export function AccessProvider({
+  children,
+  initialUnlocked,
+}: {
+  children: ReactNode
+  initialUnlocked?: boolean
+}) {
+  const resolvedInitialUnlocked = initialUnlocked !== undefined ? initialUnlocked : IS_TEST
+  const [isUnlocked, setIsUnlocked] = useState<boolean>(resolvedInitialUnlocked)
+  const [hasChecked, setHasChecked] = useState<boolean>(resolvedInitialUnlocked)
+  const [loading, setLoading] = useState<boolean>(false)
   const [error, setError] = useState<string | null>(null)
   const [rateLimitedSeconds, setRateLimitedSeconds] = useState<number | null>(null)
 
+  const hasCheckedRef = useRef<boolean>(resolvedInitialUnlocked)
+  const isUnlockedRef = useRef<boolean>(resolvedInitialUnlocked)
+  const authEpochRef = useRef<number>(0)
+  const inFlightCheckRef = useRef<Promise<boolean> | null>(null)
+
   useEffect(() => {
-    let mounted = true
-    try {
-      const res = checkAccessStatus?.()
-      if (res && typeof res.then === 'function') {
-        void res
-          .then(status => {
-            if (!mounted) return
-            setIsUnlocked(Boolean(status?.authenticated))
-            setLoading(false)
-          })
-          .catch(() => {
-            if (!mounted) return
-            setIsUnlocked(false)
-            setLoading(false)
-          })
-      } else {
-        setLoading(false)
-      }
-    } catch {
-      if (mounted) setLoading(false)
+    isUnlockedRef.current = isUnlocked
+  }, [isUnlocked])
+
+  // Immediately lock AMQUANT INDIA if an /api/india/* response returns 401
+  useEffect(() => {
+    const handleIndiaUnauthorized = () => {
+      authEpochRef.current += 1
+      hasCheckedRef.current = true
+      isUnlockedRef.current = false
+      setAccessSessionToken(null)
+      setIsUnlocked(false)
+      setHasChecked(true)
+      setLoading(false)
+    }
+    window.addEventListener('amquant:india-unauthorized', handleIndiaUnauthorized)
+    return () => {
+      window.removeEventListener('amquant:india-unauthorized', handleIndiaUnauthorized)
+    }
+  }, [])
+
+  // Lazily verify existing Indian Markets session ONLY when Indian routes are accessed
+  const ensureAccessChecked = useCallback(async (): Promise<boolean> => {
+    if (hasCheckedRef.current) {
+      return isUnlockedRef.current
+    }
+    if (inFlightCheckRef.current) {
+      return inFlightCheckRef.current
     }
 
-    return () => {
-      mounted = false
-    }
+    const startEpoch = authEpochRef.current
+    setLoading(true)
+
+    const promise = (async () => {
+      try {
+        const res = await checkAccessStatus?.()
+        if (authEpochRef.current !== startEpoch) {
+          return isUnlockedRef.current
+        }
+        const authenticated = Boolean(res?.authenticated)
+        hasCheckedRef.current = true
+        isUnlockedRef.current = authenticated
+        setIsUnlocked(authenticated)
+        setHasChecked(true)
+        setLoading(false)
+        return authenticated
+      } catch {
+        if (authEpochRef.current !== startEpoch) {
+          return isUnlockedRef.current
+        }
+        hasCheckedRef.current = true
+        isUnlockedRef.current = false
+        setIsUnlocked(false)
+        setHasChecked(true)
+        setLoading(false)
+        return false
+      } finally {
+        inFlightCheckRef.current = null
+      }
+    })()
+
+    inFlightCheckRef.current = promise
+    return promise
   }, [])
 
   // Timer countdown for rate-limit cooldown
@@ -69,14 +121,22 @@ export function AccessProvider({ children }: { children: ReactNode }) {
     try {
       const res = await verifyAccessPassword(password)
       if (res.ok) {
+        authEpochRef.current += 1
+        hasCheckedRef.current = true
+        isUnlockedRef.current = true
         setIsUnlocked(true)
+        setHasChecked(true)
         setError(null)
         setRateLimitedSeconds(null)
         return true
       }
       return false
     } catch (err: any) {
+      authEpochRef.current += 1
+      hasCheckedRef.current = true
+      isUnlockedRef.current = false
       setIsUnlocked(false)
+      setHasChecked(true)
       setError(err.message || 'Incorrect access password.')
       if (err.status === 429 && err.retryAfter) {
         setRateLimitedSeconds(err.retryAfter)
@@ -86,11 +146,16 @@ export function AccessProvider({ children }: { children: ReactNode }) {
   }
 
   const lock = async () => {
+    authEpochRef.current += 1
+    hasCheckedRef.current = true
+    isUnlockedRef.current = false
+    setIsUnlocked(false)
+    setHasChecked(true)
+    setError(null)
     try {
       await revokeAccessSession()
-    } finally {
-      setIsUnlocked(false)
-      setError(null)
+    } catch {
+      setAccessSessionToken(null)
     }
   }
 
@@ -100,9 +165,11 @@ export function AccessProvider({ children }: { children: ReactNode }) {
     <AccessContext.Provider
       value={{
         isUnlocked,
+        hasChecked,
         loading,
         error,
         rateLimitedSeconds,
+        ensureAccessChecked,
         unlock,
         lock,
         clearError,

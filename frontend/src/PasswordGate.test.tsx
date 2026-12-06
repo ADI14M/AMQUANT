@@ -39,6 +39,9 @@ describe('PasswordGate Security Component', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Lock Platform' }))
 
     expect(await screen.findByRole('heading', { name: 'Private Access' })).toBeInTheDocument()
+    expect(
+      screen.getByText('Limited Access – AMQUANT INDIA is restricted to authorised users only.')
+    ).toBeInTheDocument()
     expect(screen.getByLabelText(/Enter access password/i)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /Unlock AMQUANT/i })).toBeInTheDocument()
   })

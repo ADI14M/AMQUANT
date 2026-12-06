@@ -1,12 +1,70 @@
-import { useState, type FormEvent, type ReactNode } from 'react'
-import { AlertCircle, Clock, Eye, EyeOff, KeyRound, Lock } from 'lucide-react'
+import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
+import { useInRouterContext, useNavigate } from 'react-router-dom'
+import { AlertCircle, Clock, Eye, EyeOff, Globe2, KeyRound, Lock } from 'lucide-react'
 import { useAccess } from '../context/AccessContext'
 
+function RouterSafeLink({
+  to,
+  className,
+  title,
+  children,
+}: {
+  to: string
+  className?: string
+  title?: string
+  children: ReactNode
+}) {
+  const inRouter = useInRouterContext()
+  if (!inRouter) {
+    return (
+      <a href={to} className={className} title={title}>
+        {children}
+      </a>
+    )
+  }
+  return (
+    <InnerRouterLink to={to} className={className} title={title}>
+      {children}
+    </InnerRouterLink>
+  )
+}
+
+function InnerRouterLink({
+  to,
+  className,
+  title,
+  children,
+}: {
+  to: string
+  className?: string
+  title?: string
+  children: ReactNode
+}) {
+  const navigate = useNavigate()
+  return (
+    <a
+      href={to}
+      onClick={e => {
+        e.preventDefault()
+        navigate(to)
+      }}
+      className={className}
+      title={title}
+    >
+      {children}
+    </a>
+  )
+}
+
 export default function PasswordGate({ children }: { children: ReactNode }) {
-  const { isUnlocked, loading, error, rateLimitedSeconds, unlock, clearError } = useAccess()
+  const { isUnlocked, loading, error, rateLimitedSeconds, ensureAccessChecked, unlock, clearError } = useAccess()
   const [password, setPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
   const [submitting, setSubmitting] = useState(false)
+
+  useEffect(() => {
+    void ensureAccessChecked()
+  }, [ensureAccessChecked])
 
   // Initial loading state while verifying existing session
   if (loading) {
@@ -39,18 +97,30 @@ export default function PasswordGate({ children }: { children: ReactNode }) {
     <div className="min-h-screen bg-[#080b11] text-[#f8fafc] flex flex-col justify-between p-4 sm:p-6 lg:p-8 font-sans selection:bg-[#38bdf8]/30">
       {/* Top minimal header */}
       <header className="max-w-6xl w-full mx-auto flex items-center justify-between py-2">
-        <div className="flex items-center gap-2.5">
+        <RouterSafeLink
+          to="/"
+          className="flex items-center gap-2.5 hover:opacity-90 transition-opacity"
+          title="Return to AMQUANT Home"
+        >
           <div className="w-7 h-7 rounded-lg bg-[#0e1724] border border-[#1d314a] flex items-center justify-center text-[#38bdf8] shadow-inner">
             <Lock size={14} strokeWidth={2.4} />
           </div>
           <span className="font-extrabold tracking-tight text-sm text-[#f8fafc]">
             AM<span className="text-[#38bdf8]">QUANT</span>
           </span>
-        </div>
-        <div className="flex items-center gap-2">
+        </RouterSafeLink>
+        <div className="flex items-center gap-2.5">
+          <RouterSafeLink
+            to="/global"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-medium bg-[#0e1724] hover:bg-[#132032] text-[#7dd3fc] border border-[#1d314a] transition-colors"
+            title="Open Global Markets (Public Access)"
+          >
+            <Globe2 size={12} />
+            <span className="hidden sm:inline">Global Markets</span>
+          </RouterSafeLink>
           <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-mono font-semibold tracking-wider uppercase bg-[#111a26] text-[#94a3b8] border border-[#1e2d40]">
             <span className="w-1.5 h-1.5 rounded-full bg-[#f59e0b] animate-pulse" />
-            PRIVATE BETA
+            AMQUANT INDIA
           </span>
         </div>
       </header>
@@ -72,7 +142,7 @@ export default function PasswordGate({ children }: { children: ReactNode }) {
               Private Access
             </h1>
             <p className="text-xs sm:text-sm text-[#94a3b8] leading-relaxed max-w-sm mx-auto">
-              This platform is privately accessible to authorised users only.
+              Limited Access – AMQUANT INDIA is restricted to authorised users only.
             </p>
           </div>
 

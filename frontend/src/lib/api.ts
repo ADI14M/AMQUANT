@@ -46,11 +46,17 @@ export async function securedFetch(input: RequestInfo | URL, init?: RequestInit)
   if (token && !headers.has('X-Amquant-Access-Token')) {
     headers.set('X-Amquant-Access-Token', token)
   }
-  return fetch(input, {
+  const response = await fetch(input, {
     ...init,
     headers,
     credentials: 'include',
   })
+  const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+  if (response.status === 401 && url.includes('/api/india') && typeof window !== 'undefined') {
+    setAccessSessionToken(null)
+    window.dispatchEvent(new CustomEvent('amquant:india-unauthorized'))
+  }
+  return response
 }
 
 function authHeaders(token: string | null | undefined, extra: Record<string, string> = {}): Record<string, string> {

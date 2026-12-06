@@ -37,6 +37,23 @@ PUBLIC_EXEMPT_PATHS = {
     "/api/auth/access/revoke",
 }
 
+# Global Markets calculation APIs are publicly accessible (no Indian password required)
+PUBLIC_GLOBAL_PREFIXES = (
+    "/api/foundations",
+    "/api/bayesian",
+    "/api/stochastic",
+    "/api/options",
+    "/api/intelligence",
+)
+
+# Supabase user authentication & workspace APIs enforce Supabase JWT via Depends(get_current_user)
+SUPABASE_AUTH_PREFIXES = (
+    "/api/auth/me",
+    "/api/auth/profile",
+    "/api/scenarios",
+    "/api/research-history",
+)
+
 
 async def execute_guarded_calculation(func: Callable, *args, **kwargs):
     """Execute a CPU-intensive calculation with concurrency protection.
@@ -142,8 +159,16 @@ class SlidingWindowRateLimiter:
 rate_limiter = SlidingWindowRateLimiter()
 
 
-def is_authenticated_request(request: Request) -> bool:
-    """Determine whether request holds a valid access session token or Supabase JWT."""
+def _matches_prefix(path: str, prefixes: tuple[str, ...]) -> bool:
+    """Return True if path matches any route prefix cleanly on segment boundary."""
+    return any(path == p or path.startswith(f"{p}/") for p in prefixes)
+
+
+def has_india_access_session(request: Request) -> bool:
+    """Verify that request holds a valid AMQUANT INDIA shared-password access session token.
+
+    Strictly isolated from Global Markets and regular Supabase user JWTs.
+    """
     # 1. Check custom X-Amquant-Access-Token header
     token = request.headers.get("X-Amquant-Access-Token")
     if token and token.strip():
@@ -151,17 +176,35 @@ def is_authenticated_request(request: Request) -> bool:
         if valid:
             return True
 
-    # 2. Check Authorization Bearer header
+    # 2. Check Authorization Bearer header for access session token only
+    auth_header = request.headers.get("Authorization")
+    if auth_header and auth_header.strip():
+        scheme, _, bearer_token = auth_header.partition(" ")
+        if scheme.lower() == "bearer" and bearer_token.strip():
+            valid, _ = session_manager.verify_session(bearer_token.strip())
+            if valid:
+                return True
+
+    # 3. Check HttpOnly access cookie
+    cookie_token = request.cookies.get("amquant_access_session")
+    if cookie_token and cookie_token.strip():
+        valid, _ = session_manager.verify_session(cookie_token.strip())
+        if valid:
+            return True
+
+    return False
+
+
+def is_authenticated_request(request: Request) -> bool:
+    """Determine whether request holds a valid access session token or Supabase JWT."""
+    if has_india_access_session(request):
+        return True
+
     auth_header = request.headers.get("Authorization")
     if auth_header and auth_header.strip():
         scheme, _, bearer_token = auth_header.partition(" ")
         if scheme.lower() == "bearer" and bearer_token.strip():
             candidate = bearer_token.strip()
-            # Try as access session token
-            valid, _ = session_manager.verify_session(candidate)
-            if valid:
-                return True
-            # Try as Supabase JWT
             try:
                 from backend.app.auth import verifier
                 claims = verifier.verify_token(candidate)
@@ -169,13 +212,6 @@ def is_authenticated_request(request: Request) -> bool:
                     return True
             except Exception:
                 pass
-
-    # 3. Check cookie
-    cookie_token = request.cookies.get("amquant_access_session")
-    if cookie_token and cookie_token.strip():
-        valid, _ = session_manager.verify_session(cookie_token.strip())
-        if valid:
-            return True
 
     return False
 
@@ -204,9 +240,33 @@ class SecurityMiddleware(BaseHTTPMiddleware):
             response = await call_next(request)
             return apply_security_headers(response)
 
-        # 2. Check if route requires private platform access authorization
+        # 2. Enforce authentication separation:
+        #    - PUBLIC_EXEMPT_PATHS & PUBLIC_GLOBAL_PREFIXES -> Public access (no password required)
+        #    - SUPABASE_AUTH_PREFIXES -> Validated via Depends(get_current_user) on route
+        #    - /api/india/* -> Strictly requires AMQUANT INDIA shared-password access session
+        #    - /api/admin/* -> Requires Owner Supabase JWT (validated by require_owner)
+        #    - Any other /api/* route -> Fail closed
         is_public = path in PUBLIC_EXEMPT_PATHS
-        if not is_public and path.startswith("/api/"):
+        is_public_global = _matches_prefix(path, PUBLIC_GLOBAL_PREFIXES)
+        is_supabase_route = _matches_prefix(path, SUPABASE_AUTH_PREFIXES)
+        is_india_route = path == "/api/india" or path.startswith("/api/india/")
+
+        if is_india_route:
+            if not has_india_access_session(request):
+                security_logger.log(
+                    "UNAUTHORIZED_INDIA_ACCESS_ATTEMPT",
+                    client_ip,
+                    f"Blocked unauthenticated call to {method} {path}",
+                )
+                response = JSONResponse(
+                    status_code=401,
+                    headers={"WWW-Authenticate": "Bearer"},
+                    content={
+                        "detail": "Private platform access required. Please authenticate with the AMQUANT INDIA access password."
+                    },
+                )
+                return apply_security_headers(response)
+        elif not is_public and not is_public_global and not is_supabase_route and path.startswith("/api/"):
             if not is_authenticated_request(request):
                 security_logger.log(
                     "UNAUTHORIZED_ACCESS_ATTEMPT",
@@ -217,7 +277,7 @@ class SecurityMiddleware(BaseHTTPMiddleware):
                     status_code=401,
                     headers={"WWW-Authenticate": "Bearer"},
                     content={
-                        "detail": "Private platform access required. Please authenticate with the shared access password."
+                        "detail": "Private platform access required. Please authenticate with the AMQUANT INDIA access password."
                     },
                 )
                 return apply_security_headers(response)
